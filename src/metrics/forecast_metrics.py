@@ -89,42 +89,149 @@ class RMSPE(ForecastMetric):
         return float(np.sqrt(np.mean(((p - t) / denom) ** 2)) * 100.0)
 
 
+class SequentialMetric(ForecastMetric):
+    """A metric whose value depends on the temporal ORDER of the rows.
+
+    MAE and RMSPE are pointwise: they reduce over (day, stock) pairs and are
+    invariant to row order, so they can be computed on any concatenation of
+    days. Directional accuracy is not. It compares each day against an
+    earlier day, so it is only meaningful on a contiguous, correctly ordered
+    trading-day axis belonging to a single seed.
+
+    Interface Segregation (the I in SOLID): pointwise metrics are not forced
+    to accept a date axis they do not need, and a caller holding a date axis
+    can no longer feed a shuffled matrix to a metric that silently depends on
+    ordering. Anything order-dependent declares itself by implementing this
+    interface, and the aggregation layer routes it down the date-aware path.
+    """
+
+    @abstractmethod
+    def hit_counts(
+        self,
+        pred: np.ndarray,
+        targ: np.ndarray,
+        dates: np.ndarray | None = None,
+        day_mask: np.ndarray | None = None,
+    ) -> tuple[int, int]:
+        """Return (hits, comparisons) so results can be pooled exactly.
+
+        Counts rather than a ratio, because pooling across seeds or regimes
+        must sum numerators and denominators. Averaging per-seed percentages
+        would weight unequal day counts equally.
+        """
+
+    def compute_sequential(
+        self,
+        pred: np.ndarray,
+        targ: np.ndarray,
+        dates: np.ndarray | None = None,
+        day_mask: np.ndarray | None = None,
+    ) -> float:
+        hits, total = self.hit_counts(pred, targ, dates, day_mask)
+        return float("nan") if total == 0 else float(hits / total * 100.0)
+
+
 @dataclass(frozen=True)
-class DirectionalAccuracy(ForecastMetric):
+class DirectionalAccuracy(SequentialMetric):
     """Directional accuracy: did the model call the direction of change right.
 
-    The thesis defines DA as the proportion of predictions that correctly
-    call whether realised volatility will rise or fall relative to the
-    current period. We operationalise "current period" as the previous
-    trading day's realised volatility (the last observed target), which is
-    the natural reference available in the saved arrays:
+    Thesis Section 3.5.2 defines DA as the proportion of predictions that
+    correctly call whether realised volatility will rise or fall "relative to
+    the current period". The reference must therefore be the realised
+    volatility as at the forecast date: same estimator, same window length as
+    the target, and known at forecast time.
 
-        predicted direction = sign(pred_t     - target_{t-1})
-        actual direction    = sign(target_t   - target_{t-1})
-        hit                 = predicted direction == actual direction
+    WHY THE REFERENCE IS target_{t-H} AND NOT target_{t-1}
+    ------------------------------------------------------
+    The target is forward looking by construction (`features.py`):
 
-    The first day of each series has no predecessor and is dropped. This
-    reference choice is a documented modelling decision; if your thesis text
-    fixes a different baseline for "current period", swap it here and nothing
-    else changes (that is why DA is its own Strategy).
+        target_t = sqrt( sum of squared log returns over days t+1 .. t+H )
+
+    so target_{t-1} spans days t .. t+H-1. Using that as "the current period"
+    is wrong twice over. It is not observable at time t, because H-1 of its H
+    days lie in the future, which contradicts the temporal-buffer discipline
+    the thesis enforces everywhere else (Sections 3.7.2, 3.7.3). And it
+    overlaps target_t in H-1 of H days, so the difference collapses to a
+    single day swapping in and out, which makes the sign of the "actual" move
+    close to noise rather than a move in volatility.
+
+    Shifting by the horizon instead of by one day fixes both. target_{t-H}
+    spans days t-H+1 .. t: the trailing H-day realised volatility ending on
+    the forecast date. It is fully observed at time t and shares no day with
+    target_t. Hence:
+
+        rv_now_t   = target_{t-H}                  (trailing, observed)
+        pred_dir   = sign(pred_t   - rv_now_t)
+        actual_dir = sign(target_t - rv_now_t)
+        hit        = pred_dir == actual_dir
+
+    The first H rows of a series have no reference and are dropped.
+
+    CONTIGUITY GUARD
+    ----------------
+    The shift is positional, so it is valid only where row t-H really is H
+    trading days before row t. When a `dates` axis is supplied, any pair whose
+    calendar separation falls outside [H, max_calendar_gap_days] is dropped,
+    which removes pairs straddling a hole in the series. Passing no dates
+    asserts that the caller knows the rows are consecutive trading days.
     """
     name: str = "da_pct"
+    horizon: int = 5
+    max_calendar_gap_days: int = 14
 
-    def compute(self, pred: np.ndarray, targ: np.ndarray) -> float:
+    def hit_counts(
+        self,
+        pred: np.ndarray,
+        targ: np.ndarray,
+        dates: np.ndarray | None = None,
+        day_mask: np.ndarray | None = None,
+    ) -> tuple[int, int]:
         pred = np.asarray(pred, dtype=np.float64)
         targ = np.asarray(targ, dtype=np.float64)
-        if pred.shape[0] < 2:
-            return float("nan")
-        prev = targ[:-1]
-        pred_dir = np.sign(pred[1:] - prev)
-        actual_dir = np.sign(targ[1:] - prev)
-        mask = (
-            np.isfinite(pred[1:]) & np.isfinite(targ[1:]) & np.isfinite(prev)
-        )
-        # Treat a flat move (sign 0) on the actual side as its own class so a
-        # flat prediction only scores when the truth is also flat.
-        hits = (pred_dir == actual_dir) & mask
-        return float(np.sum(hits) / np.sum(mask) * 100.0)
+        h = self.horizon
+        if pred.shape[0] <= h:
+            return 0, 0
+
+        rv_now = targ[:-h]                       # target_{t-H}: trailing RV
+        p, t = pred[h:], targ[h:]                # aligned on day t
+        pred_dir = np.sign(p - rv_now)
+        actual_dir = np.sign(t - rv_now)
+
+        valid = np.isfinite(p) & np.isfinite(t) & np.isfinite(rv_now)
+
+        if dates is not None:
+            d = np.asarray(dates).astype("datetime64[D]")
+            gap = (d[h:] - d[:-h]).astype("timedelta64[D]").astype(int)
+            contiguous = (gap >= h) & (gap <= self.max_calendar_gap_days)
+            valid &= contiguous[:, None]
+
+        if day_mask is not None:
+            valid &= np.asarray(day_mask, dtype=bool)[h:][:, None]
+
+        # A flat move (sign 0) is its own class: a flat call scores only when
+        # the truth is also flat. With continuous values this is vanishingly
+        # rare, but it keeps the comparison total rather than quietly biased.
+        hits = int(np.sum((pred_dir == actual_dir) & valid))
+        return hits, int(np.sum(valid))
+
+    def compute(self, pred: np.ndarray, targ: np.ndarray) -> float:
+        """Order-dependent. Valid only on one seed's contiguous day axis.
+
+        Prefer `compute_sequential`, which takes the date axis and can drop
+        pairs that straddle a gap. This overload exists so DA still satisfies
+        the plain ForecastMetric contract.
+        """
+        return self.compute_sequential(pred, targ, dates=None, day_mask=None)
 
 
-DEFAULT_METRICS: list[ForecastMetric] = [MAE(), DirectionalAccuracy(), RMSPE()]
+def default_metrics(horizon: int = 5) -> list[ForecastMetric]:
+    """Factory for the thesis metric set (Section 3.5), horizon-aware for DA.
+
+    The horizon must match the target's forward window in the experiment
+    code (`features.py`, `forward_horizon_days`). It is the only place the
+    two repositories have to agree on a number.
+    """
+    return [MAE(), DirectionalAccuracy(horizon=horizon), RMSPE()]
+
+
+DEFAULT_METRICS: list[ForecastMetric] = default_metrics()

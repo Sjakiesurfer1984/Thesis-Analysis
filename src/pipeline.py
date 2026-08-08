@@ -30,8 +30,10 @@ from src.data.predictions_loader import LocalPredictionsRepository, SeedSeries
 from src.data.vix_regime import (
     HIGH, LOW, TRANSITION, RegimeLabeller, build_vix_source,
 )
+from src.baselines.naive import build_benchmarks, direction_base_rates
 from src.metrics.forecast_metrics import (
-    DEFAULT_METRICS, MAE, DirectionalAccuracy, RMSPE, daily_mae,
+    MAE, DirectionalAccuracy, RMSPE, SequentialMetric, daily_mae,
+    default_metrics,
 )
 from src.results.aggregate import (
     align_on_common_dates, headline_metrics, tier_daily,
@@ -63,7 +65,7 @@ def run(config: AnalysisConfig) -> dict:
         raise SystemExit(f"no predictions found under {config.data_dir}")
 
     # 2. headline metrics ----------------------------------------------------
-    metrics = DEFAULT_METRICS
+    metrics = default_metrics(config.forward_horizon_days)
     headlines = {t: headline_metrics(t, s, metrics) for t, s in per_tier.items()}
     headline_df = pd.DataFrame({
         TIER_LABELS.get(t, f"tier{t}"): {
@@ -125,6 +127,16 @@ def run(config: AnalysisConfig) -> dict:
     corrected = holm_bonferroni(p_values, alpha=config.alpha) if p_values else []
     plots.plot_correction(corrected, results, out)
 
+    # 7b. naive benchmarks: did the models beat a no-model forecaster? -------
+    naive_df, base_rates = _naive_table(
+        per_tier, aligned, common_dates, metrics,
+        config.forward_horizon_days, config.newey_west_lag)
+    naive_df.to_csv(out / "table_naive_benchmarks.csv", index=False)
+    logger.info("naive benchmarks:\n%s", naive_df.to_string(index=False))
+    logger.info("DA base rates: up %.2f%% / down %.2f%% -> majority class %.2f%% "
+                "(n=%d)", base_rates["up_rate_pct"], base_rates["down_rate_pct"],
+                base_rates["majority_class_pct"], base_rates["n"])
+
     # 8. regime-stratified table --------------------------------------------
     regime_df = _regime_table(per_tier, regimes, metrics)
     regime_df.to_csv(out / "table_regime_metrics.csv")
@@ -136,33 +148,106 @@ def run(config: AnalysisConfig) -> dict:
 
     # 9. machine-readable summary -------------------------------------------
     summary = _summary(headlines, results, corrected)
+    summary["naive_benchmarks"] = naive_df.to_dict(orient="records")
+    summary["direction_base_rates"] = base_rates
     with open(out / "analysis_summary.json", "w") as f:
         json.dump(summary, f, indent=2, default=str)
     logger.info("done. all outputs in %s/", config.output_dir)
     return summary
 
 
+def _naive_table(per_tier, aligned, common_dates, metrics, horizon, hac_lag):
+    """Benchmark the tiers against forecasters that contain no model.
+
+    The realised-volatility targets are identical across tiers and seeds, since
+    every model is evaluated on the same panel and the same days, so the target
+    matrix is taken from the first available series. Each benchmark is scored
+    with the same metric objects the tiers use, then compared to each tier's
+    daily MAE with the same Diebold-Mariano test used for the pre-registered
+    hypotheses.
+
+    These comparisons are contextual rather than pre-registered: their p-values
+    are reported raw and are deliberately NOT added to the Holm family, which
+    covers H1, H2 and H3 only.
+    """
+    first = per_tier[sorted(per_tier)[0]][0]
+    targets, dates = first.targets, first.dates
+    pos = np.searchsorted(dates, common_dates)
+
+    rows = []
+    for bench in build_benchmarks(horizon):
+        pred = bench.predict(targets, horizon)
+        row = {"forecaster": bench.name, "kind": "naive"}
+        for m in metrics:
+            row[m.name] = (m.compute_sequential(pred, targets, dates=dates)
+                           if isinstance(m, SequentialMetric)
+                           else m.compute(pred, targets))
+        daily = daily_mae(pred, targets)[pos]
+        for tier in sorted(aligned):
+            ok = np.isfinite(daily) & np.isfinite(aligned[tier])
+            dm = diebold_mariano(aligned[tier][ok], daily[ok], tier, 0, hac_lag)
+            row[f"vs_tier{tier}_dm"] = dm.dm_statistic
+            row[f"vs_tier{tier}_p"] = dm.p_value
+            row[f"vs_tier{tier}_mae_gain"] = -dm.mean_diff
+        rows.append(row)
+
+    for tier in sorted(aligned):
+        rows.append({"forecaster": TIER_LABELS.get(tier, f"tier{tier}"),
+                     "kind": "model", "mae": float(np.nanmean(aligned[tier]))})
+
+    return pd.DataFrame(rows), direction_base_rates(targets, horizon)
+
+
 def _regime_table(per_tier, regimes, metrics) -> pd.DataFrame:
-    """MAE, DA, RMSPE per tier per regime (pooled across seeds by day)."""
+    """MAE, DA, RMSPE per tier per regime (pooled across seeds by day).
+
+    Two different pooling rules, because two different kinds of metric:
+
+    Pointwise metrics (MAE, RMSPE) reduce over (day, stock) pairs and do not
+    care about row order, so selecting the regime's days and concatenating
+    across seeds is exact.
+
+    Order-dependent metrics (DA) compare day t against day t-H. Selecting
+    regime days first destroys that axis: the rows are no longer consecutive
+    trading days, and at every seed boundary the "previous" row belongs to a
+    different seed entirely. They are therefore computed per seed on the
+    seed's full contiguous series, with the regime applied as a mask on the
+    evaluated day t after the shift, and pooled by summing hits and
+    comparisons rather than averaging percentages.
+    """
+    pointwise = [m for m in metrics if not isinstance(m, SequentialMetric)]
+    sequential = [m for m in metrics if isinstance(m, SequentialMetric)]
     rows = []
     for tier, series in per_tier.items():
-        # Pool every seed's day-stock matrix, tag each day with its regime.
         for regime in (LOW, HIGH, TRANSITION):
             preds, targs = [], []
+            counts: dict[str, list[int]] = {m.name: [0, 0] for m in sequential}
             for s in series:
                 lab = regimes.labels.reindex(pd.to_datetime(s.dates)).to_numpy()
                 sel = lab == regime
-                if sel.any():
-                    preds.append(s.predictions[sel])
-                    targs.append(s.targets[sel])
+                if not sel.any():
+                    continue
+                preds.append(s.predictions[sel])
+                targs.append(s.targets[sel])
+                for m in sequential:
+                    # Full series in, regime as a day mask: the reference day
+                    # t-H is free to sit outside the regime, which is correct.
+                    h, n = m.hit_counts(s.predictions, s.targets,
+                                        dates=s.dates, day_mask=sel)
+                    counts[m.name][0] += h
+                    counts[m.name][1] += n
             if not preds:
                 continue
             P = np.concatenate(preds, axis=0)
             T = np.concatenate(targs, axis=0)
             row = {"tier": TIER_LABELS.get(tier, f"tier{tier}"), "regime": regime,
                    "n_day_obs": P.shape[0]}
-            for m in metrics:
+            for m in pointwise:
                 row[m.name] = m.compute(P, T)
+            for m in sequential:
+                hits, total = counts[m.name]
+                row[m.name] = float("nan") if total == 0 else hits / total * 100.0
+                row[f"{m.name}_n"] = total
             rows.append(row)
     return pd.DataFrame(rows)
 

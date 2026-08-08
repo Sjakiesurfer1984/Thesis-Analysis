@@ -1,0 +1,10 @@
+Metadata-Version: 2.4
+Name: thesis-analysis
+Version: 0.1.0
+Summary: Post-experiment statistical analysis (H1, H2, H3) for the four-tier GNN volatility forecasting thesis.
+Requires-Python: >=3.10
+Requires-Dist: numpy>=1.24
+Requires-Dist: pandas>=2.0
+Requires-Dist: scipy>=1.10
+Requires-Dist: matplotlib>=3.7
+Requires-Dist: pyyaml>=6.0

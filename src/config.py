@@ -23,6 +23,13 @@ class AnalysisConfig:
     regime_rolling_window: int
     regime_transition_window: int
 
+    # Target definition. Must match `forward_horizon_days` in the experiment
+    # repo (`src/common/data/features.py`): the target is the realised
+    # volatility over the next H trading days. Directional accuracy uses it to
+    # pick the trailing reference, target_{t-H}, so a mismatch here silently
+    # changes a primary metric.
+    forward_horizon_days: int
+
     # Statistical test parameters.
     newey_west_lag: int
     bootstrap_iterations: int
@@ -44,6 +51,7 @@ def load_analysis_config(path: str) -> AnalysisConfig:
         vix_csv_path=raw.get("vix_csv_path"),
         regime_rolling_window=int(raw.get("regime_rolling_window", 20)),
         regime_transition_window=int(raw.get("regime_transition_window", 20)),
+        forward_horizon_days=int(raw.get("forward_horizon_days", 5)),
         newey_west_lag=int(raw.get("newey_west_lag", 9)),
         bootstrap_iterations=int(raw.get("bootstrap_iterations", 10000)),
         bootstrap_seed=int(raw.get("bootstrap_seed", 0)),

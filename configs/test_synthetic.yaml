@@ -10,6 +10,10 @@ vix_source: "csv"
 vix_csv_path: "./synthetic_vix.csv"
 regime_rolling_window: 20
 regime_transition_window: 20
+# Target horizon: must match forward_horizon_days in the experiment repo.
+# Directional accuracy uses target_{t-H} as the trailing reference.
+forward_horizon_days: 5
+
 newey_west_lag: 9
 bootstrap_iterations: 2000
 bootstrap_seed: 0

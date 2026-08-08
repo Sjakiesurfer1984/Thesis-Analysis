@@ -77,8 +77,31 @@ loading; `VixSource` (Strategy + Factory) abstracts the VIX origin;
 are pure functions over aligned daily series. `pipeline.run` composes them and
 owns no numerics itself.
 
-## One thing to confirm
+## Directional accuracy: the reference for "the current period"
 
-Directional Accuracy needs a reference for "the current period". This code
-uses the previous trading day's realised volatility (see
-`metrics/forecast_metrics.py`, `DirectionalAccuracy`). 
+Thesis Section 3.5.2 defines DA as calling whether realised volatility rises
+or falls "relative to the current period". Because the target is forward
+looking,
+
+    target_t = sqrt( sum of squared log returns over days t+1 .. t+H ),  H = 5
+
+the reference is `target_{t-H}`, which spans days t-H+1 .. t: the trailing
+H-day realised volatility ending on the forecast date. It is observed at
+forecast time and shares no day with `target_t`.
+
+It is deliberately **not** `target_{t-1}`. That spans days t .. t+H-1, so it
+is not observable at time t (H-1 of its days lie in the future, which breaks
+the temporal-buffer discipline of Sections 3.7.2 and 3.7.3), and it overlaps
+`target_t` in H-1 of H days, leaving a difference driven by a single day
+swapping in and out. A metric built on that reference sits near 50% however
+good the model is. `unit_tests/test_directional_accuracy.py` pins this down.
+
+`forward_horizon_days` in the config must match `forward_horizon_days` in the
+experiment repo's `features.py`. It is the only number the two repositories
+have to agree on.
+
+DA is order-dependent, so it implements `SequentialMetric` and is computed per
+seed on that seed's contiguous date axis, never on a concatenation of
+regime-filtered days. Regime stratification is applied as a mask on the
+evaluated day t after the shift, then pooled by summing hits and comparisons.
+MAE and RMSPE are pointwise and unaffected by any of this.
