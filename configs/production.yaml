@@ -1,0 +1,31 @@
+# Analysis config for the real downloaded results.
+#
+# data_dir must point at the folder that contains tier1/ tier2/ tier3/ tier4/
+# (the thesis_data tree from the download step). All four tiers ran 10 seeds
+# times 13 checkpoints in walk-forward (520 jobs total, 130 per tier), which
+# the manifest confirms, so every tier is listed with seeds 0-9.
+
+data_dir: "./thesis_data"
+job_type: "walkforward"          # reported results use walk-forward jobs only
+
+tiers: [1, 2, 3, 4]
+
+seeds_per_tier:
+  1: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  2: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  3: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  4: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+# VIX / regimes
+vix_source: "fred"               # 'fred' = live fetch (full history), or 'csv'
+vix_csv_path: null               # set a path if vix_source is 'csv'
+regime_rolling_window: 20
+regime_transition_window: 20
+
+# statistics
+newey_west_lag: 9
+bootstrap_iterations: 10000
+bootstrap_seed: 0
+alpha: 0.05
+
+output_dir: "output"

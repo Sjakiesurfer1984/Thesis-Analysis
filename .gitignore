@@ -1,0 +1,66 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.installed.cfg
+*.egg
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Testing / coverage ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Thesis analysis: data in, results out (never commit) ---
+# Raw / downloaded inputs
+thesis_data/
+data/
+*.npz
+*.parquet
+*.feather
+*.h5
+
+# Generated outputs (figures, tables, aggregated stats)
+output/
+outputs/
+results/
+figures/
+*.png
+*.pdf
+*.svg
+!docs/**/*.png
+!docs/**/*.svg
+
+# Cached FRED / VIX pulls
+*.cache
+cache/
+
+# --- Secrets (belt and braces; nothing sensitive should ever land here) ---
+*.key
+*.pem
+secrets.*

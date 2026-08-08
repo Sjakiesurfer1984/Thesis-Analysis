@@ -1,0 +1,17 @@
+data_dir: "./synthetic_data"
+job_type: "walkforward"
+tiers: [1, 2, 3, 4]
+seeds_per_tier:
+  1: [0, 1, 2]
+  2: [0, 1, 2]
+  3: [0, 1, 2]
+  4: [0, 1, 2]
+vix_source: "csv"
+vix_csv_path: "./synthetic_vix.csv"
+regime_rolling_window: 20
+regime_transition_window: 20
+newey_west_lag: 9
+bootstrap_iterations: 2000
+bootstrap_seed: 0
+alpha: 0.05
+output_dir: "output_synthetic"
