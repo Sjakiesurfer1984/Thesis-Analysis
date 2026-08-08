@@ -81,5 +81,4 @@ owns no numerics itself.
 
 Directional Accuracy needs a reference for "the current period". This code
 uses the previous trading day's realised volatility (see
-`metrics/forecast_metrics.py`, `DirectionalAccuracy`). If your thesis text
-fixes a different baseline, change it there; nothing else moves.
+`metrics/forecast_metrics.py`, `DirectionalAccuracy`). 
