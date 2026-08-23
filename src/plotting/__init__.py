@@ -9,6 +9,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from src.hypotheses import BY_LABEL
+from src.naming import FIGURE, SUPPLEMENTARY
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -46,7 +49,7 @@ def plot_dm(dm, label: str, out: Path) -> str:
                  f"(p={dm.p_value:.4f}, mean diff={dm.mean_diff:+.5f}, {verdict})")
     ax.set_xlabel("Diebold-Mariano statistic"); ax.set_ylabel("density")
     ax.legend(fontsize=8); ax.grid(alpha=0.2)
-    return _save(fig, out / f"dm_{label.lower()}_tier{dm.tier_a}_vs_tier{dm.tier_b}.png")
+    return _save(fig, out / FIGURE[f"dm_{label.lower()}"])
 
 
 def plot_bootstrap(boot, draws: np.ndarray, out: Path) -> str:
@@ -63,15 +66,15 @@ def plot_bootstrap(boot, draws: np.ndarray, out: Path) -> str:
                  f"(stressed gap minus calm gap, {verdict})")
     ax.set_xlabel("difference-of-differences in daily MAE"); ax.set_ylabel("density")
     ax.legend(fontsize=8); ax.grid(alpha=0.2)
-    return _save(fig, out / "bootstrap_h2.png")
+    return _save(fig, out / FIGURE["bootstrap_h2"])
 
 
 def plot_correction(corrected, results, out: Path) -> str:
     fig, ax = plt.subplots(figsize=(11, 3.2)); ax.axis("off")
     headers = ["Hypothesis", "Comparison", "Test", "Raw p", "Holm threshold", "Reject?"]
-    comp = {"H1": "T3 vs T1", "H2": "T3 vs T2", "H3": "T3 vs T4"}
-    test = {"H1": "Diebold-Mariano", "H2": "Bootstrap DoD", "H3": "Diebold-Mariano"}
-    rows = [[c.label, comp.get(c.label, ""), test.get(c.label, ""),
+    # Descriptions come from the family declaration, not a second copy here.
+    comp = {label: c.description for label, c in BY_LABEL.items()}
+    rows = [[c.label, comp.get(c.label, ""), "Diebold-Mariano",
              f"{c.raw_p_value:.4f}", f"{c.adjusted_threshold:.4f}",
              "YES" if c.reject else "no"] for c in corrected]
     if not rows:
@@ -86,7 +89,7 @@ def plot_correction(corrected, results, out: Path) -> str:
             table[i + 1, 5].set_facecolor("#FFCDD2")
     ax.set_title("Hypothesis tests with Holm-Bonferroni correction",
                  fontsize=12, fontweight="bold", pad=18)
-    return _save(fig, out / "correction_summary.png")
+    return _save(fig, out / SUPPLEMENTARY["holm_summary"])
 
 
 def plot_regime_bars(regime_df: pd.DataFrame, out: Path) -> str:
@@ -106,7 +109,7 @@ def plot_regime_bars(regime_df: pd.DataFrame, out: Path) -> str:
     ax.set_xticklabels(["low vol", "high vol", "transition"])
     ax.set_ylabel("MAE"); ax.set_title("MAE by tier and market regime")
     ax.legend(fontsize=8); ax.grid(axis="y", alpha=0.3)
-    return _save(fig, out / "regime_mae_bars.png")
+    return _save(fig, out / FIGURE["regime_mae_bars"])
 
 
 def plot_rolling_mae(dailies, regimes, out: Path, window: int = 20) -> str:
@@ -127,7 +130,7 @@ def plot_rolling_mae(dailies, regimes, out: Path, window: int = 20) -> str:
     ax.set_ylabel(f"{window}-day rolling MAE"); ax.set_xlabel("date")
     ax.set_title("Rolling MAE over the test period by tier")
     ax.legend(fontsize=8, ncol=5); ax.grid(alpha=0.2)
-    return _save(fig, out / "rolling_mae_over_time.png")
+    return _save(fig, out / FIGURE["rolling_mae"])
 
 
 def plot_mae_distributions(per_tier, out: Path) -> str:
@@ -152,4 +155,4 @@ def plot_mae_distributions(per_tier, out: Path) -> str:
     ax.set_ylabel("global MAE (per seed)")
     ax.set_title("Per-seed MAE distribution by tier")
     ax.grid(axis="y", alpha=0.3)
-    return _save(fig, out / "mae_distributions.png")
+    return _save(fig, out / FIGURE["mae_distributions"])

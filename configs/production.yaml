@@ -1,20 +1,36 @@
-# Analysis config for the real downloaded results.
+# Analysis config for the August 2026 run (run tag results-2026-08-16).
 #
-# data_dir must point at the folder that contains tier1/ tier2/ tier3/ tier4/
-# (the thesis_data tree from the download step). All four tiers ran 10 seeds
-# times 13 checkpoints in walk-forward (520 jobs total, 130 per tier), which
-# the manifest confirms, so every tier is listed with seeds 0-9.
+# data_dir is the folder the download step wrote, one directory per storage
+# container. The container names are NOT `tier{n}`: the job writes Tier 5 to
+# `thesis-tier2b`, so the mapping from tier number to folder is stated
+# explicitly in `tier_dirs` below rather than derived. Deriving it is what
+# caused the container-name drift documented in the header of
+# `scripts/helpers/download_azure_results.py` in the experiment repo.
+#
+# Five tiers, 10 seeds, 13 walk-forward checkpoints each: 130 walk-forward
+# jobs per tier, 650 in total, which is what the download contains.
 
-data_dir: "./thesis_data"
+data_dir: "C:/Users/timvo/OneDrive/thesis_archive_2026-08-16"
 job_type: "walkforward"          # reported results use walk-forward jobs only
 
-tiers: [1, 2, 3, 4]
+tiers: [1, 2, 3, 4, 5]
+
+tier_dirs:
+  1: "thesis-tier1/tier1"
+  2: "thesis-tier2/tier2"
+  3: "thesis-tier3/tier3"
+  4: "thesis-tier4/tier4"
+  # NOTE the inner folder is `tier5`, not `tier2b`: the container is named
+  # for the thesis (`thesis-tier2b`) but the job writes its results under
+  # its tier NUMBER. Verified against the downloaded tree, not assumed.
+  5: "thesis-tier2b/tier5"
 
 seeds_per_tier:
   1: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
   2: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
   3: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
   4: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  5: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 # VIX / regimes
 vix_source: "fred"               # 'fred' = live fetch (full history), or 'csv'
@@ -31,5 +47,9 @@ newey_west_lag: 9
 bootstrap_iterations: 10000
 bootstrap_seed: 0
 alpha: 0.05
+
+# post-hoc diagnostics
+level_window_days: 120
+n_stocks: 326
 
 output_dir: "output"

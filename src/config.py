@@ -36,6 +36,23 @@ class AnalysisConfig:
     bootstrap_seed: int
     alpha: float
 
+    # Post-hoc diagnostics (Section 4.6). Optional inputs; a missing one skips
+    # its table with a warning rather than failing the run.
+    level_window_days: int = 120           # lookback for the level correction
+    n_stocks: int = 326                    # cross-section size, for ln(N)
+    graph_stats_csv: Optional[str] = None  # tools/export_graph_stats.py output
+
+    # Folder name under data_dir holding each tier's results tree.
+    #
+    # The download step writes one directory per storage container, and the
+    # container names are not `tier{n}`: tier 5 is written to `thesis-tier2b`
+    # because that is the name the running job uses. Hardcoding `tier{n}` in
+    # the loader made the layout a second, silent source of truth, which is
+    # exactly the drift the download script's own header warns about. The map
+    # is therefore explicit in the config, and any tier absent from it falls
+    # back to `tier{n}` so existing configs keep working unchanged.
+    tier_dirs: dict[int, str] = field(default_factory=dict)
+
     output_dir: str = "output"
 
 
@@ -56,5 +73,9 @@ def load_analysis_config(path: str) -> AnalysisConfig:
         bootstrap_iterations=int(raw.get("bootstrap_iterations", 10000)),
         bootstrap_seed=int(raw.get("bootstrap_seed", 0)),
         alpha=float(raw.get("alpha", 0.05)),
+        level_window_days=int(raw.get("level_window_days", 120)),
+        n_stocks=int(raw.get("n_stocks", 326)),
+        graph_stats_csv=raw.get("graph_stats_csv"),
+        tier_dirs={int(k): str(v) for k, v in (raw.get("tier_dirs") or {}).items()},
         output_dir=raw.get("output_dir", "output"),
     )

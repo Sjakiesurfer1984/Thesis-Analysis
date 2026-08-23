@@ -19,3 +19,7 @@ bootstrap_iterations: 2000
 bootstrap_seed: 0
 alpha: 0.05
 output_dir: "output_synthetic"
+
+level_window_days: 60
+n_stocks: 20
+graph_stats_csv: "./synthetic_graph_stats.csv"

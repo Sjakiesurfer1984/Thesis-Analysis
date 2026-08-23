@@ -1,0 +1,57 @@
+# Replication config: the SUPERSEDED July run (tag results-2026-07-22).
+#
+# Exists to answer one question: are the numbers in Chapter 6 of thesis rev
+# 0.11 the July execution or the corrected one? Running the identical code
+# over the July artefacts and comparing is the only way to settle it, and
+# it also supplies the two-execution comparison Section 6.9 needs.
+#
+# Tier 2B did not exist in July, so there are four tiers here, not five.
+#
+# data_dir is the folder the download step wrote, one directory per storage
+# container. The container names are NOT `tier{n}`: the job writes Tier 5 to
+# `thesis-tier2b`, so the mapping from tier number to folder is stated
+# explicitly in `tier_dirs` below rather than derived. Deriving it is what
+# caused the container-name drift documented in the header of
+# `scripts/helpers/download_azure_results.py` in the experiment repo.
+#
+# Five tiers, 10 seeds, 13 walk-forward checkpoints each: 130 walk-forward
+# jobs per tier, 650 in total, which is what the download contains.
+
+data_dir: "C:/VSCProjects/2026/Thesis/blob_full July"
+job_type: "walkforward"          # reported results use walk-forward jobs only
+
+tiers: [1, 2, 3, 4]
+
+tier_dirs:
+  1: "thesis-tier1/tier1"
+  2: "thesis-tier2/tier2"
+  3: "thesis-tier3/tier3"
+  4: "thesis-tier4/tier4"
+
+seeds_per_tier:
+  1: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  2: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  3: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  4: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+# VIX / regimes
+vix_source: "fred"               # 'fred' = live fetch (full history), or 'csv'
+vix_csv_path: null               # set a path if vix_source is 'csv'
+regime_rolling_window: 20
+regime_transition_window: 20
+
+# statistics
+# Target horizon: must match forward_horizon_days in the experiment repo.
+# Directional accuracy uses target_{t-H} as the trailing reference.
+forward_horizon_days: 5
+
+newey_west_lag: 9
+bootstrap_iterations: 10000
+bootstrap_seed: 0
+alpha: 0.05
+
+# post-hoc diagnostics
+level_window_days: 120
+n_stocks: 326
+
+output_dir: "output_july_replication"

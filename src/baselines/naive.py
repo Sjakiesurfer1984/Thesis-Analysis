@@ -125,8 +125,48 @@ class TrailingMean(NaiveForecaster):
 
 
 def build_benchmarks(horizon: int = 5) -> list[NaiveForecaster]:
-    """Factory: the benchmark set reported alongside the four tiers."""
-    return [Persistence(), Ewma(lam=0.94), TrailingMean(window=60)]
+    """Factory: the benchmark set reported alongside the four tiers.
+
+    Three trailing-mean windows are included deliberately. A single window
+    beating the models could be a lucky choice of lookback; if 20, 60 and 120
+    days all beat them, the result is a property of smoothing rather than of one
+    tuned constant.
+    """
+    return [Persistence(), Ewma(lam=0.94),
+            TrailingMean(window=20), TrailingMean(window=60),
+            TrailingMean(window=120)]
+
+
+def level_dispersion(pred: np.ndarray, targets: np.ndarray,
+                     horizon: int) -> dict[str, float]:
+    """Diagnostic: does a forecaster reproduce the cross-sectional LEVEL of risk?
+
+    The six model inputs are 60-day rolling per-stock z-scores, so each stock's
+    own volatility level is standardised away before the model sees it, while the
+    target is raw realised volatility. A model fed only z-scores can learn the
+    shape of variation around each stock's recent norm but has no channel through
+    which to learn that one stock is structurally twice as volatile as another.
+
+    This function measures whether that shows up. For each stock it takes the
+    mean forecast and the mean realised value across the evaluation period, then
+    reports the cross-sectional standard deviation of each and their correlation.
+    A forecaster that cannot represent level will show much lower dispersion than
+    the targets, and a weak correlation with them.
+    """
+    rv_now = trailing_rv(targets, horizon)
+    valid = np.isfinite(pred) & np.isfinite(targets) & np.isfinite(rv_now)
+    p = np.where(valid, pred, np.nan)
+    t = np.where(valid, targets, np.nan)
+    pm = np.nanmean(p, axis=0)
+    tm = np.nanmean(t, axis=0)
+    ok = np.isfinite(pm) & np.isfinite(tm)
+    if ok.sum() < 3:
+        return {"pred_level_sd": float("nan"), "target_level_sd": float("nan"),
+                "dispersion_ratio": float("nan"), "level_correlation": float("nan")}
+    psd, tsd = float(np.std(pm[ok])), float(np.std(tm[ok]))
+    return {"pred_level_sd": psd, "target_level_sd": tsd,
+            "dispersion_ratio": psd / tsd if tsd else float("nan"),
+            "level_correlation": float(np.corrcoef(pm[ok], tm[ok])[0, 1])}
 
 
 def direction_base_rates(targets: np.ndarray, horizon: int) -> dict[str, float]:

@@ -52,15 +52,29 @@ class SeriesRepository(ABC):
 class LocalPredictionsRepository(SeriesRepository):
     """Loads SeedSeries from a local thesis_data directory."""
 
-    def __init__(self, root: str, job_type: str = "walkforward") -> None:
+    def __init__(self, root: str, job_type: str = "walkforward",
+                 tier_dirs: dict[int, str] | None = None) -> None:
         self._root = Path(root)
         self._job_type = job_type
+        self._tier_dirs = dict(tier_dirs or {})
+
+    def tier_dir(self, tier: int) -> Path:
+        """Folder under the root holding one tier's results tree.
+
+        Defaults to `tier{n}`, which is what every tier except Tier 5 uses.
+        Tier 5's container is named `thesis-tier2b` by the running job, so its
+        path is supplied by config rather than derived here. Deriving it would
+        put a second source of truth for a container name in this file, and
+        the download script's header documents what happened last time two
+        such sources drifted.
+        """
+        return self._root / self._tier_dirs.get(tier, f"tier{tier}")
 
     def _iter_checkpoint_files(self, tier: int, seed: int) -> list[Path]:
-        base = self._root / f"tier{tier}" / f"seed{seed}"
+        base = self.tier_dir(tier) / f"seed{seed}"
         if not base.exists():
             return []
-        # tier{t}/seed{s}/checkpoint{c}/walkforward/predictions.npz
+        # <tier dir>/seed{s}/checkpoint{c}/walkforward/predictions.npz
         return sorted(base.glob(f"checkpoint*/{self._job_type}/predictions.npz"))
 
     def load_tier(self, tier: int, seeds: list[int]) -> list[SeedSeries]:

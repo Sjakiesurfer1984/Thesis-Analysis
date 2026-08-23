@@ -5,9 +5,11 @@ Steps:
   2. Compute headline metrics (MAE, DA, RMSPE) as mean +/- std over seeds.
   3. Build per-tier daily MAE series and align tiers on common trading days.
   4. Fetch VIX from FRED, label regimes, align to the common dates.
-  5. H1 (T3 vs T1) and H3 (T3 vs T4): Diebold-Mariano on the daily series.
-  6. H2 (T3 vs T2): bootstrap regime-conditional difference-of-differences.
-  7. Holm-Bonferroni across H1, H2, H3.
+  5. The confirmatory family of src/hypotheses.py (H1, H2a, H2b, H3):
+     Diebold-Mariano on the aligned daily loss series, one test each.
+  6. Secondary, not in the family: the regime-conditional bootstrap
+     difference-of-differences for Tier 3 against Tier 2.
+  7. Holm-Bonferroni across the four confirmatory p-values only.
   8. Regime-stratified metric table.
   9. Write tables (CSV + JSON) and figures.
 
@@ -30,7 +32,9 @@ from src.data.predictions_loader import LocalPredictionsRepository, SeedSeries
 from src.data.vix_regime import (
     HIGH, LOW, TRANSITION, RegimeLabeller, build_vix_source,
 )
-from src.baselines.naive import build_benchmarks, direction_base_rates
+from src.baselines.naive import (
+    build_benchmarks, direction_base_rates, level_dispersion,
+)
 from src.metrics.forecast_metrics import (
     MAE, DirectionalAccuracy, RMSPE, SequentialMetric, daily_mae,
     default_metrics,
@@ -40,13 +44,21 @@ from src.results.aggregate import (
 )
 from src.tests.bootstrap import bootstrap_diff_of_diffs
 from src.tests.diebold_mariano import diebold_mariano
+from src.diagnostics import DiagnosticContext, build_diagnostics
+from src.hypotheses import BY_LABEL, CONFIRMATORY_FAMILY
+from src.naming import SUMMARY_JSON, TABLE
 from src import plotting as plots
 
 logger = logging.getLogger(__name__)
 
+# Tier 5 is the complete-graph control. It is numbered 5 because that is the
+# key the experiment repo's buckets map uses, and it is labelled "Tier 2B"
+# because that is the name the thesis and the storage container use. Both
+# names refer to Tier 2's model with the correlation mask removed.
 TIER_LABELS = {
     1: "Tier 1 static GCN", 2: "Tier 2 rolling TGN",
     3: "Tier 3 latent TGN", 4: "Tier 4 Transformer",
+    5: "Tier 2B complete-graph TGN",
 }
 
 
@@ -55,7 +67,8 @@ def run(config: AnalysisConfig) -> dict:
     out.mkdir(parents=True, exist_ok=True)
 
     # 1. load ----------------------------------------------------------------
-    repo = LocalPredictionsRepository(config.data_dir, config.job_type)
+    repo = LocalPredictionsRepository(config.data_dir, config.job_type,
+                                      config.tier_dirs)
     per_tier: dict[int, list[SeedSeries]] = {}
     for tier in config.tiers:
         series = repo.load_tier(tier, config.seeds_per_tier.get(tier, []))
@@ -75,7 +88,7 @@ def run(config: AnalysisConfig) -> dict:
             "seeds": h.n_seeds,
         } for t, h in headlines.items()
     }).T
-    headline_df.to_csv(out / "table_headline_metrics.csv")
+    headline_df.to_csv(out / TABLE["forecast_accuracy"])
     logger.info("headline metrics:\n%s", headline_df)
 
     # 3. daily series + alignment -------------------------------------------
@@ -91,69 +104,206 @@ def run(config: AnalysisConfig) -> dict:
     stressed_mask = regimes.mask_for(common_dates, (HIGH, TRANSITION))
     calm_mask = regimes.mask_for(common_dates, (LOW,))
 
-    # 5. H1 and H3 (Diebold-Mariano) ----------------------------------------
+    # 5. the confirmatory family (Diebold-Mariano, one test per comparison) --
+    #
+    # A comparison whose tiers are not both present is skipped with a warning
+    # rather than silently dropped, because a family of three tested as if it
+    # were the pre-registered four would understate the correction.
     results: dict[str, object] = {}
     p_values: dict[str, float] = {}
-    if 3 in aligned and 1 in aligned:
-        dm_h1 = diebold_mariano(aligned[3], aligned[1], 3, 1, config.newey_west_lag)
-        results["h1"] = dm_h1
-        p_values["H1"] = dm_h1.p_value
-        plots.plot_dm(dm_h1, "H1", out)
-        logger.info("H1 T3vT1: DM=%.3f p=%.4f meandiff=%+.6f",
-                    dm_h1.dm_statistic, dm_h1.p_value, dm_h1.mean_diff)
-    if 3 in aligned and 4 in aligned:
-        dm_h3 = diebold_mariano(aligned[3], aligned[4], 3, 4, config.newey_west_lag)
-        results["h3"] = dm_h3
-        p_values["H3"] = dm_h3.p_value
-        plots.plot_dm(dm_h3, "H3", out)
-        logger.info("H3 T3vT4: DM=%.3f p=%.4f meandiff=%+.6f",
-                    dm_h3.dm_statistic, dm_h3.p_value, dm_h3.mean_diff)
+    for comparison in CONFIRMATORY_FAMILY:
+        a, b = comparison.tier_a, comparison.tier_b
+        if a not in aligned or b not in aligned:
+            logger.warning(
+                "%s (%s): tier %d or %d has no aligned series, test skipped. "
+                "The Holm correction will run over %d hypotheses, not %d.",
+                comparison.label, comparison.description, a, b,
+                len(p_values), len(CONFIRMATORY_FAMILY))
+            continue
+        dm = diebold_mariano(aligned[a], aligned[b], a, b,
+                             config.newey_west_lag,
+                             horizon=config.forward_horizon_days)
+        results[comparison.label.lower()] = dm
+        p_values[comparison.label] = dm.p_value
+        plots.plot_dm(dm, comparison.label, out)
+        logger.info("%s %s: DM=%+.3f p=%.4f meandiff=%+.6f",
+                    comparison.label, comparison.description,
+                    dm.dm_statistic, dm.p_value, dm.mean_diff)
 
-    # 6. H2 (bootstrap DoD) --------------------------------------------------
+    # 6. secondary analysis, NOT in the family -------------------------------
+    #
+    # The regime-conditional difference-of-differences was the original H2
+    # statistic. Section 3.7.3 demotes it: it asks whether an existing gap
+    # widens under stress, which presupposes a gap, and the stressed subsample
+    # is small enough that its interval is wide. It is reported without
+    # multiplicity correction and carries no inferential claim, so its p-value
+    # deliberately does not enter p_values.
     if 3 in aligned and 2 in aligned:
         boot, draws = bootstrap_diff_of_diffs(
             aligned[3], aligned[2], stressed_mask, calm_mask,
             tier_a=3, tier_b=2, iterations=config.bootstrap_iterations,
             seed=config.bootstrap_seed,
         )
-        results["h2"] = boot
-        p_values["H2"] = boot.p_value
+        results["regime_dod"] = boot
         plots.plot_bootstrap(boot, draws, out)
-        logger.info("H2 T3vT2 DoD=%+.6f CI=[%+.6f,%+.6f] supports=%s",
-                    boot.diff_of_diffs, boot.ci_lower, boot.ci_upper,
-                    boot.supports_h2)
+        logger.info("secondary, regime DoD T3vT2=%+.6f CI=[%+.6f,%+.6f] "
+                    "(not in the Holm family)",
+                    boot.diff_of_diffs, boot.ci_lower, boot.ci_upper)
 
-    # 7. Holm-Bonferroni -----------------------------------------------------
+    # 7. Holm-Bonferroni over the confirmatory family only -------------------
     corrected = holm_bonferroni(p_values, alpha=config.alpha) if p_values else []
     plots.plot_correction(corrected, results, out)
+    _hypothesis_table(corrected, results).to_csv(
+        out / TABLE["hypothesis_tests"], index=False)
 
     # 7b. naive benchmarks: did the models beat a no-model forecaster? -------
     naive_df, base_rates = _naive_table(
         per_tier, aligned, common_dates, metrics,
         config.forward_horizon_days, config.newey_west_lag)
-    naive_df.to_csv(out / "table_naive_benchmarks.csv", index=False)
+    naive_df.drop(columns=[c for c in DISPERSION_COLS if c in naive_df.columns])\
+        .to_csv(out / TABLE["naive_benchmarks"], index=False)
     logger.info("naive benchmarks:\n%s", naive_df.to_string(index=False))
     logger.info("DA base rates: up %.2f%% / down %.2f%% -> majority class %.2f%% "
                 "(n=%d)", base_rates["up_rate_pct"], base_rates["down_rate_pct"],
                 base_rates["majority_class_pct"], base_rates["n"])
 
+    # 7c. dispersion is its own table, not a column block on the naive table --
+    _dispersion_table(naive_df).to_csv(out / TABLE["dispersion"], index=False)
+
     # 8. regime-stratified table --------------------------------------------
     regime_df = _regime_table(per_tier, regimes, metrics)
-    regime_df.to_csv(out / "table_regime_metrics.csv")
+    regime_df.to_csv(out / TABLE["regime_metrics"])
     plots.plot_regime_bars(regime_df, out)
 
     # rolling MAE over time (all tiers) + MAE distribution
     plots.plot_rolling_mae(dailies, regimes, out)
     plots.plot_mae_distributions(per_tier, out)
 
+    # 8b. post-hoc diagnostics (Section 4.6): Tables 9, 10 and 11 -----------
+    ctx = DiagnosticContext(
+        predictions=_tier_matrices(per_tier),
+        targets=_reference_targets(per_tier),
+        dates=_reference_dates(per_tier),
+        tier_labels=TIER_LABELS,
+        forward_horizon_days=config.forward_horizon_days,
+        level_window=config.level_window_days,
+        n_stocks=config.n_stocks,
+        graph_stats_csv=config.graph_stats_csv,
+    )
+    diagnostics: dict[str, dict] = {}
+    for diagnostic in build_diagnostics():
+        result = diagnostic.run(ctx)
+        if result is None:
+            logger.warning("diagnostic %s produced no table", diagnostic.key)
+            continue
+        result.write(out, TABLE[result.key])
+        diagnostics[result.key] = result.summary
+
     # 9. machine-readable summary -------------------------------------------
     summary = _summary(headlines, results, corrected)
+    summary["diagnostics"] = diagnostics
     summary["naive_benchmarks"] = naive_df.to_dict(orient="records")
     summary["direction_base_rates"] = base_rates
-    with open(out / "analysis_summary.json", "w") as f:
+    with open(out / SUMMARY_JSON, "w") as f:
         json.dump(summary, f, indent=2, default=str)
     logger.info("done. all outputs in %s/", config.output_dir)
     return summary
+
+
+# --- helpers used by run() --------------------------------------------------
+
+DISPERSION_COLS = ("pred_level_sd", "target_level_sd", "dispersion_ratio",
+                   "level_correlation")
+
+
+def _tier_matrices(per_tier: dict[int, list[SeedSeries]]) -> dict[int, np.ndarray]:
+    """Seed-averaged prediction matrix per tier, (days, stocks).
+
+    The diagnostics compare forecasters, not seeds, so each tier is reduced to
+    the mean forecast over its seeds on the days every seed shares. Averaging
+    before scoring is deliberate: it matches how Tables 9 to 11 are reported.
+    """
+    out: dict[int, np.ndarray] = {}
+    for tier, series in per_tier.items():
+        if not series:
+            continue
+        common = series[0].dates
+        for s in series[1:]:
+            common = np.intersect1d(common, s.dates)
+        if common.size == 0:
+            logger.warning("tier %d: seeds share no common dates", tier)
+            continue
+        stack = [s.predictions[np.searchsorted(s.dates, common)] for s in series]
+        out[tier] = np.mean(np.stack(stack, axis=0), axis=0)
+    return out
+
+
+def _reference_series(per_tier: dict[int, list[SeedSeries]]) -> SeedSeries:
+    """Any seed of the lowest-numbered tier. Targets are identical across
+    tiers and seeds by construction, so one is as good as another."""
+    tier = sorted(per_tier)[0]
+    return per_tier[tier][0]
+
+
+def _reference_targets(per_tier: dict[int, list[SeedSeries]]) -> np.ndarray:
+    ref = _reference_series(per_tier)
+    tiers = {t: s for t, s in per_tier.items() if s}
+    common = ref.dates
+    for series in tiers.values():
+        for s in series:
+            common = np.intersect1d(common, s.dates)
+    return ref.targets[np.searchsorted(ref.dates, common)]
+
+
+def _reference_dates(per_tier: dict[int, list[SeedSeries]]) -> np.ndarray:
+    ref = _reference_series(per_tier)
+    common = ref.dates
+    for series in per_tier.values():
+        for s in series:
+            common = np.intersect1d(common, s.dates)
+    return common
+
+
+def _hypothesis_table(corrected, results) -> pd.DataFrame:
+    """Table 5: the pre-registered family with its Holm thresholds.
+
+    Rows come out in Holm order, smallest p-value first, because that is the
+    order in which the procedure is applied and the order in which the
+    thresholds make sense to read.
+    """
+    rows = []
+    for c in corrected:
+        comparison = BY_LABEL.get(c.label)
+        dm = results.get(c.label.lower())
+        rows.append({
+            "hypothesis": c.label,
+            "comparison": comparison.description if comparison else "",
+            "isolates": comparison.isolates if comparison else "",
+            "statistic": f"DM = {dm.dm_statistic:+.3f}" if dm is not None else "",
+            "mean_daily_differential": f"{dm.mean_diff:+.6f}" if dm is not None else "",
+            "n_days": dm.n_observations if dm is not None else "",
+            "raw_p": round(c.raw_p_value, 4),
+            "holm_threshold": round(c.adjusted_threshold, 4),
+            "outcome": "Null rejected" if c.reject else "Null retained",
+        })
+    return pd.DataFrame(rows)
+
+
+def _dispersion_table(naive_df: pd.DataFrame) -> pd.DataFrame:
+    """Table 8: cross-sectional dispersion of per-equity mean forecasts.
+
+    Split out of the naive-benchmark table because it answers a different
+    question. The benchmark table asks whether a forecaster is accurate on
+    average; this one asks whether it distinguishes one company from another,
+    and the two failures are independent.
+    """
+    cols = ["forecaster"] + [c for c in DISPERSION_COLS if c in naive_df.columns]
+    table = naive_df[cols].copy()
+    rename = {"pred_level_sd": "forecast_spread_across_equities",
+              "target_level_sd": "realised_spread_across_equities",
+              "dispersion_ratio": "dispersion_ratio",
+              "level_correlation": "correlation_with_realised_level"}
+    return table.rename(columns=rename)
 
 
 def _naive_table(per_tier, aligned, common_dates, metrics, horizon, hac_lag):
@@ -185,15 +335,27 @@ def _naive_table(per_tier, aligned, common_dates, metrics, horizon, hac_lag):
         daily = daily_mae(pred, targets)[pos]
         for tier in sorted(aligned):
             ok = np.isfinite(daily) & np.isfinite(aligned[tier])
-            dm = diebold_mariano(aligned[tier][ok], daily[ok], tier, 0, hac_lag)
+            dm = diebold_mariano(aligned[tier][ok], daily[ok], tier, 0, hac_lag,
+                                 horizon=horizon)
             row[f"vs_tier{tier}_dm"] = dm.dm_statistic
             row[f"vs_tier{tier}_p"] = dm.p_value
             row[f"vs_tier{tier}_mae_gain"] = -dm.mean_diff
         rows.append(row)
 
+    # Level diagnostic: can each forecaster reproduce the cross-sectional
+    # dispersion of risk, given the models see only z-scored inputs?
+    for bench in build_benchmarks(horizon):
+        d = level_dispersion(bench.predict(targets, horizon), targets, horizon)
+        for r in rows:
+            if r["forecaster"] == bench.name:
+                r.update(d)
+
     for tier in sorted(aligned):
+        series = per_tier[tier]
+        d = level_dispersion(series[0].predictions, series[0].targets, horizon)
         rows.append({"forecaster": TIER_LABELS.get(tier, f"tier{tier}"),
-                     "kind": "model", "mae": float(np.nanmean(aligned[tier]))})
+                     "kind": "model", "mae": float(np.nanmean(aligned[tier])),
+                     **d})
 
     return pd.DataFrame(rows), direction_base_rates(targets, horizon)
 
@@ -259,17 +421,22 @@ def _summary(headlines, results, corrected) -> dict:
             "dm_statistic": r.dm_statistic, "p_value": r.p_value,
             "n_observations": r.n_observations, "reject_005": r.reject_at_005}
 
-    h2 = results.get("h2")
+    boot = results.get("regime_dod")
     return {
         "headline": {t: {"means": h.means, "stds": h.stds, "seeds": h.n_seeds}
                      for t, h in headlines.items()},
-        "h1": dm_d(results.get("h1")),
-        "h3": dm_d(results.get("h3")),
-        "h2": None if h2 is None else {
-            "diff_of_diffs": h2.diff_of_diffs, "gap_stressed": h2.gap_stressed,
-            "gap_calm": h2.gap_calm, "ci": [h2.ci_lower, h2.ci_upper],
-            "p_value": h2.p_value, "supports_h2": h2.supports_h2,
-            "n_stressed_days": h2.n_stressed_days, "n_calm_days": h2.n_calm_days},
+        "confirmatory": {
+            c.label: dm_d(results.get(c.label.lower()))
+            for c in CONFIRMATORY_FAMILY
+        },
+        # Secondary. Reported, not corrected, not a hypothesis (Section 3.7.3).
+        "regime_dod_secondary": None if boot is None else {
+            "comparison": "Tier 3 vs Tier 2, stressed minus calm",
+            "diff_of_diffs": boot.diff_of_diffs, "gap_stressed": boot.gap_stressed,
+            "gap_calm": boot.gap_calm, "ci": [boot.ci_lower, boot.ci_upper],
+            "p_value": boot.p_value,
+            "n_stressed_days": boot.n_stressed_days,
+            "n_calm_days": boot.n_calm_days},
         "holm_bonferroni": [
             {"label": c.label, "raw_p": c.raw_p_value,
              "threshold": c.adjusted_threshold, "reject": c.reject}
