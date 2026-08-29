@@ -42,6 +42,10 @@ class Test:
         tier diagrams rather than inventing a fifth palette."""
         return {
             "H1": TIER_COLOURS["Tier 1"],
+            # The first execution's family had a single H2, Tier 3 against
+            # Tier 2, before it was split into H2a and H2b. Both spellings are
+            # carried so the same figure can be drawn for either execution.
+            "H2": TIER_COLOURS["Tier 2"],
             "H2a": TIER_COLOURS["Tier 2B"],
             "H2b": TIER_COLOURS["Tier 3"],
             "H3": TIER_COLOURS["Tier 4"],

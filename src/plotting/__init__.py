@@ -44,9 +44,8 @@ def plot_dm(dm, label: str, out: Path) -> str:
     colour = "#8B5CF6" if dm.reject_at_005 else "#999"
     ax.axvline(dm.dm_statistic, color=colour, lw=2.5,
                label=f"DM = {dm.dm_statistic:.3f}")
-    verdict = "REJECT H0" if dm.reject_at_005 else "fail to reject"
-    ax.set_title(f"{label}: Tier {dm.tier_a} vs Tier {dm.tier_b}  "
-                 f"(p={dm.p_value:.4f}, mean diff={dm.mean_diff:+.5f}, {verdict})")
+    # No title: the caption carries the description, and a verdict stamped
+    # into the image cannot be corrected without re-rendering the figure.
     ax.set_xlabel("Diebold-Mariano statistic"); ax.set_ylabel("density")
     ax.legend(fontsize=8); ax.grid(alpha=0.2)
     return _save(fig, out / FIGURE[f"dm_{label.lower()}"])
@@ -57,13 +56,11 @@ def plot_bootstrap(boot, draws: np.ndarray, out: Path) -> str:
     ax.hist(draws, bins=80, color="#8B5CF6", alpha=0.5, density=True,
             edgecolor="white")
     ax.axvspan(boot.ci_lower, boot.ci_upper, alpha=0.15, color="#4A90D9",
-               label=f"95% CI [{boot.ci_lower:+.5f}, {boot.ci_upper:+.5f}]")
+               label=f"95% CI [{boot.ci_lower:+.6f}, {boot.ci_upper:+.6f}]")
     ax.axvline(boot.diff_of_diffs, color="#D94A4A", lw=2,
                label=f"observed DoD = {boot.diff_of_diffs:+.5f}")
     ax.axvline(0, color="black", lw=1, ls="--", alpha=0.6, label="zero")
-    verdict = "supports H2" if boot.supports_h2 else "does not support H2"
-    ax.set_title(f"H2 bootstrap: Tier 3 vs Tier 2 diff-of-diffs "
-                 f"(stressed gap minus calm gap, {verdict})")
+    # No title, for the same reason as the Diebold-Mariano figures.
     ax.set_xlabel("difference-of-differences in daily MAE"); ax.set_ylabel("density")
     ax.legend(fontsize=8); ax.grid(alpha=0.2)
     return _save(fig, out / FIGURE["bootstrap_h2"])

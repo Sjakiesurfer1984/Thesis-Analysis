@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 import matplotlib
 matplotlib.use("Agg")
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
@@ -111,6 +113,10 @@ def title(ax, s, subtitle: str = "", gap: float = 5.5) -> None:
 
 
 def save(fig, path) -> None:
+    # Create the destination rather than failing on it. Every one of these
+    # scripts writes to out/ and none of them created it, so a clean
+    # checkout produced four tracebacks and one figure.
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path)
     plt.close(fig)
     print(f"  wrote {path}")

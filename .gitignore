@@ -75,3 +75,15 @@ secrets.*
 output_july_replication/
 output_*/
 *.log
+
+# Attention series for fig_attention.py.
+#
+# Derived from each execution's graph_stats_tier3.csv by
+# tools/make_attention_series.py, on the same grounds as output/: it is
+# regenerated from the artefacts and is not a source.
+_attn_series/
+
+# Local run helpers, not part of the pipeline.
+_run_*.bat
+_check_*.py
+_entropy_check.py

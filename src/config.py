@@ -53,6 +53,10 @@ class AnalysisConfig:
     # back to `tier{n}` so existing configs keep working unchanged.
     tier_dirs: dict[int, str] = field(default_factory=dict)
 
+    # Which registered hypothesis family this execution was run under.
+    # "july" is the three-hypothesis design, "august" the four.
+    family: str = "august"
+
     output_dir: str = "output"
 
 
@@ -77,5 +81,6 @@ def load_analysis_config(path: str) -> AnalysisConfig:
         n_stocks=int(raw.get("n_stocks", 326)),
         graph_stats_csv=raw.get("graph_stats_csv"),
         tier_dirs={int(k): str(v) for k, v in (raw.get("tier_dirs") or {}).items()},
+        family=str(raw.get("family", "august")),
         output_dir=raw.get("output_dir", "output"),
     )

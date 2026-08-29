@@ -45,9 +45,14 @@ class Comparison:
     tier_b: int
     description: str    # for the results table
     isolates: str       # what a rejection would be evidence about
+    # Which test produces this comparison's p-value. "dm" is a
+    # Diebold-Mariano test on the daily loss differential; "regime_dod" is
+    # the regime-conditional bootstrap. July's H2 is the second kind, and
+    # a family that could only hold the first is why July could not be run.
+    statistic: str = "dm"
 
 
-CONFIRMATORY_FAMILY: Final[tuple[Comparison, ...]] = (
+AUGUST_FAMILY: Final[tuple[Comparison, ...]] = (
     Comparison(
         label="H1", tier_a=3, tier_b=1,
         description="Tier 3 vs Tier 1",
@@ -74,5 +79,51 @@ CONFIRMATORY_FAMILY: Final[tuple[Comparison, ...]] = (
     ),
 )
 
-# label -> Comparison, for the table and figure builders.
-BY_LABEL: Final[dict[str, Comparison]] = {c.label: c for c in CONFIRMATORY_FAMILY}
+# The three-hypothesis family registered before the first execution. H2 here
+# is the regime-conditional difference-of-differences, which Section 3.7.3
+# later demoted out of the family; that demotion applies to the corrected
+# execution and must not be applied retrospectively to the first, or the first
+# execution gets reported under a design it was not run under.
+JULY_FAMILY: Final[tuple[Comparison, ...]] = (
+    Comparison(
+        label="H1", tier_a=3, tier_b=1,
+        description="Tier 3 vs Tier 1",
+        isolates="persistent memory and learnt attention against a static "
+                 "correlation graph with neither",
+    ),
+    Comparison(
+        label="H2", tier_a=3, tier_b=2,
+        description="Tier 3 vs Tier 2, regime-conditional",
+        isolates="whether an existing accuracy gap widens under market stress",
+        statistic="regime_dod",
+    ),
+    Comparison(
+        label="H3", tier_a=3, tier_b=4,
+        description="Tier 3 vs Tier 4",
+        isolates="graph-structured attention against unstructured full "
+                 "attention over the cross-section",
+    ),
+)
+
+FAMILIES: Final[dict[str, tuple[Comparison, ...]]] = {
+    "july": JULY_FAMILY,
+    "august": AUGUST_FAMILY,
+}
+
+# Retained so that anything still importing the old name gets the family it
+# always got, rather than a silent change of design.
+CONFIRMATORY_FAMILY: Final[tuple[Comparison, ...]] = AUGUST_FAMILY
+
+
+def family_for(name: str) -> tuple[Comparison, ...]:
+    """The registered family for one execution, by config name."""
+    try:
+        return FAMILIES[name]
+    except KeyError:
+        raise ValueError(
+            f"unknown family {name!r}; expected one of {sorted(FAMILIES)}") from None
+
+
+# label -> Comparison, across both families, for the table and figure builders.
+BY_LABEL: Final[dict[str, Comparison]] = {
+    c.label: c for family in FAMILIES.values() for c in family}

@@ -10,7 +10,7 @@
 # Five tiers, 10 seeds, 13 walk-forward checkpoints each: 130 walk-forward
 # jobs per tier, 650 in total, which is what the download contains.
 
-data_dir: "C:/Users/timvo/OneDrive/thesis_archive_2026-08-16"
+data_dir: "C:/VSCProjects/2026/Thesis/blob_full August"
 job_type: "walkforward"          # reported results use walk-forward jobs only
 
 tiers: [1, 2, 3, 4, 5]
@@ -51,5 +51,14 @@ alpha: 0.05
 # post-hoc diagnostics
 level_window_days: 120
 n_stocks: 326
+
+# The four-hypothesis family fixed on 15 August, before dispatch.
+family: "august"
+
+# Rebuilt by tools/join_graph_stats.py from the bulk table dump, because the
+# August export was a raw dump of five tables with no join among them. Tier 3
+# walk-forward rows only: 7,480 = 748 evaluated days x 10 seeds, the same
+# shape as the July file the live exporter produced.
+graph_stats_csv: "C:/VSCProjects/2026/Thesis/db_export_aug26_76ae398/graph_stats_tier3.csv"
 
 output_dir: "output"

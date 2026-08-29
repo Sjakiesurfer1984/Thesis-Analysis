@@ -45,7 +45,7 @@ from src.results.aggregate import (
 from src.tests.bootstrap import bootstrap_diff_of_diffs
 from src.tests.diebold_mariano import diebold_mariano
 from src.diagnostics import DiagnosticContext, build_diagnostics
-from src.hypotheses import BY_LABEL, CONFIRMATORY_FAMILY
+from src.hypotheses import BY_LABEL, Comparison, family_for
 from src.naming import SUMMARY_JSON, TABLE
 from src import plotting as plots
 
@@ -109,16 +109,23 @@ def run(config: AnalysisConfig) -> dict:
     # A comparison whose tiers are not both present is skipped with a warning
     # rather than silently dropped, because a family of three tested as if it
     # were the pre-registered four would understate the correction.
+    family = family_for(config.family)
+    logger.info("confirmatory family %r: %s", config.family,
+                ", ".join(c.label for c in family))
     results: dict[str, object] = {}
     p_values: dict[str, float] = {}
-    for comparison in CONFIRMATORY_FAMILY:
+    for comparison in family:
+        # A bootstrap member is tested in step 6, where the resamples are
+        # drawn. Testing it here would need the regime masks twice.
+        if comparison.statistic != "dm":
+            continue
         a, b = comparison.tier_a, comparison.tier_b
         if a not in aligned or b not in aligned:
             logger.warning(
                 "%s (%s): tier %d or %d has no aligned series, test skipped. "
                 "The Holm correction will run over %d hypotheses, not %d.",
                 comparison.label, comparison.description, a, b,
-                len(p_values), len(CONFIRMATORY_FAMILY))
+                len(p_values), len(family))
             continue
         dm = diebold_mariano(aligned[a], aligned[b], a, b,
                              config.newey_west_lag,
@@ -145,6 +152,13 @@ def run(config: AnalysisConfig) -> dict:
             seed=config.bootstrap_seed,
         )
         results["regime_dod"] = boot
+        member = next((c for c in family if c.statistic == "regime_dod"), None)
+        if member is not None:
+            results[member.label.lower()] = boot
+            p_values[member.label] = boot.p_value
+            logger.info("%s %s: DoD=%+.6f p=%.4f (in the family)",
+                        member.label, member.description,
+                        boot.diff_of_diffs, boot.p_value)
         plots.plot_bootstrap(boot, draws, out)
         logger.info("secondary, regime DoD T3vT2=%+.6f CI=[%+.6f,%+.6f] "
                     "(not in the Holm family)",
@@ -200,7 +214,7 @@ def run(config: AnalysisConfig) -> dict:
         diagnostics[result.key] = result.summary
 
     # 9. machine-readable summary -------------------------------------------
-    summary = _summary(headlines, results, corrected)
+    summary = _summary(headlines, results, corrected, family)
     summary["diagnostics"] = diagnostics
     summary["naive_benchmarks"] = naive_df.to_dict(orient="records")
     summary["direction_base_rates"] = base_rates
@@ -264,6 +278,28 @@ def _reference_dates(per_tier: dict[int, list[SeedSeries]]) -> np.ndarray:
     return common
 
 
+def _statistic_cells(comparison, result) -> dict[str, object]:
+    """The statistic columns for one row, formatted for the test that made it.
+
+    A Diebold-Mariano result and a bootstrap result share no field names, and
+    reading `dm_statistic` off a bootstrap is an AttributeError rather than a
+    wrong number, which is the better failure but still a failure.
+    """
+    if result is None:
+        return {"statistic": "", "mean_daily_differential": "", "n_days": ""}
+    if comparison is not None and comparison.statistic == "regime_dod":
+        return {
+            "statistic": f"DoD = {result.diff_of_diffs:+.6f}",
+            "mean_daily_differential": f"{result.diff_of_diffs:+.6f}",
+            "n_days": result.n_stressed_days + result.n_calm_days,
+        }
+    return {
+        "statistic": f"DM = {result.dm_statistic:+.3f}",
+        "mean_daily_differential": f"{result.mean_diff:+.6f}",
+        "n_days": result.n_observations,
+    }
+
+
 def _hypothesis_table(corrected, results) -> pd.DataFrame:
     """Table 5: the pre-registered family with its Holm thresholds.
 
@@ -274,14 +310,12 @@ def _hypothesis_table(corrected, results) -> pd.DataFrame:
     rows = []
     for c in corrected:
         comparison = BY_LABEL.get(c.label)
-        dm = results.get(c.label.lower())
+        result = results.get(c.label.lower())
         rows.append({
             "hypothesis": c.label,
             "comparison": comparison.description if comparison else "",
             "isolates": comparison.isolates if comparison else "",
-            "statistic": f"DM = {dm.dm_statistic:+.3f}" if dm is not None else "",
-            "mean_daily_differential": f"{dm.mean_diff:+.6f}" if dm is not None else "",
-            "n_days": dm.n_observations if dm is not None else "",
+            **_statistic_cells(comparison, result),
             "raw_p": round(c.raw_p_value, 4),
             "holm_threshold": round(c.adjusted_threshold, 4),
             "outcome": "Null rejected" if c.reject else "Null retained",
@@ -414,20 +448,40 @@ def _regime_table(per_tier, regimes, metrics) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _summary(headlines, results, corrected) -> dict:
+def _summary(headlines, results, corrected, family: tuple[Comparison, ...]) -> dict:
     def dm_d(r):
         return None if r is None else {
             "tier_a": r.tier_a, "tier_b": r.tier_b, "mean_diff": r.mean_diff,
             "dm_statistic": r.dm_statistic, "p_value": r.p_value,
             "n_observations": r.n_observations, "reject_005": r.reject_at_005}
 
+    def entry(c: Comparison) -> dict | None:
+        """One family member's summary block, from whichever test made it.
+
+        A Diebold-Mariano result and a bootstrap result share no field names,
+        so a single formatter would read `mean_diff` off an object that has
+        `diff_of_diffs` and fail at the last line of the run, after every table
+        and figure has already been written.
+        """
+        r = results.get(c.label.lower())
+        if r is None:
+            return None
+        if c.statistic == "regime_dod":
+            return {"tier_a": c.tier_a, "tier_b": c.tier_b,
+                    "diff_of_diffs": r.diff_of_diffs,
+                    "gap_stressed": r.gap_stressed, "gap_calm": r.gap_calm,
+                    "ci": [r.ci_lower, r.ci_upper], "p_value": r.p_value,
+                    "n_stressed_days": r.n_stressed_days,
+                    "n_calm_days": r.n_calm_days}
+        return dm_d(r)
+
     boot = results.get("regime_dod")
     return {
         "headline": {t: {"means": h.means, "stds": h.stds, "seeds": h.n_seeds}
                      for t, h in headlines.items()},
         "confirmatory": {
-            c.label: dm_d(results.get(c.label.lower()))
-            for c in CONFIRMATORY_FAMILY
+            c.label: entry(c)
+            for c in family
         },
         # Secondary. Reported, not corrected, not a hypothesis (Section 3.7.3).
         "regime_dod_secondary": None if boot is None else {

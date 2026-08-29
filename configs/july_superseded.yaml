@@ -54,4 +54,13 @@ alpha: 0.05
 level_window_days: 120
 n_stocks: 326
 
+# The three-hypothesis family registered before this execution: H1, H2 as
+# the regime-conditional bootstrap, H3. Without this the pipeline applies
+# the August four, finds no Tier 2B, and silently corrects over two.
+family: "july"
+
+# Tier 3 attention statistics, exported from the July PostgreSQL instance
+# and joined to attention_graph_meta. Table 11 is skipped without it.
+graph_stats_csv: "C:/VSCProjects/2026/Thesis/db_export July/graph_stats_tier3.csv"
+
 output_dir: "output_july_replication"

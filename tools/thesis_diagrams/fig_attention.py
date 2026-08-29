@@ -32,7 +32,9 @@ from style import (BODY_SIZE, FAINT, INK, LABEL_SIZE, MUTED, SMALL_SIZE,
 
 N_STOCKS = 326
 MAX_ENTROPY = math.log(N_STOCKS)
-SERIES = Path("/mnt/user-data/uploads/Thesis/_attn_series")
+# Repo-relative by default so the figure is reproducible from a clean
+# checkout; override with argv[1] to draw from a series held elsewhere.
+SERIES = Path(__file__).resolve().parents[2] / "_attn_series"
 RUNS = [("first execution", "tier3_july.csv", "#9E9E9E", (0, (5, 3))),
         ("corrected execution", "tier3_august.csv", TIER_COLOURS["Tier 3"],
          "solid")]
@@ -88,4 +90,9 @@ def draw(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    draw(Path("out/fig_attention_entropy.png"))
+    import sys
+    if len(sys.argv) > 1:
+        SERIES = Path(sys.argv[1])
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("out/fig_attention_entropy.png")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    draw(out)
