@@ -384,9 +384,26 @@ def _naive_table(per_tier, aligned, common_dates, metrics, horizon, hac_lag):
             if r["forecaster"] == bench.name:
                 r.update(d)
 
+    # Seed-averaged, not seed 0.
+    #
+    # This previously read `series[0].predictions`, one seed. Every other table
+    # in Chapter 6 is a mean over the ten seeds, and the thesis says so, so this
+    # was the only reported figure in the chapter that was not. It also
+    # overstated the dispersion: seed-to-seed noise adds cross-sectional spread
+    # that averaging removes, which is why the two tiers with the widest seed
+    # spread, Tier 2 and Tier 2B, moved most between the two computations.
+    #
+    # `_tier_matrices` and `_reference_targets` are the same pair the level
+    # correction already uses, so the dispersion ratio in this table and the one
+    # in the level-correction table are now the same quantity computed on the
+    # same arrays, rather than two different estimands sharing a name.
+    seed_mean = _tier_matrices(per_tier)
+    ref_targets = _reference_targets(per_tier)
     for tier in sorted(aligned):
-        series = per_tier[tier]
-        d = level_dispersion(series[0].predictions, series[0].targets, horizon)
+        if tier not in seed_mean:
+            logger.warning("tier %d: no seed-averaged matrix, dispersion skipped", tier)
+            continue
+        d = level_dispersion(seed_mean[tier], ref_targets, horizon)
         rows.append({"forecaster": TIER_LABELS.get(tier, f"tier{tier}"),
                      "kind": "model", "mae": float(np.nanmean(aligned[tier])),
                      **d})
